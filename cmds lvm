@@ -1,0 +1,95 @@
+Here are the core Linux **LVM (Logical Volume Manager)** commands organized by task. Most write/modify commands require `root` privileges (or `sudo`).
+
+---
+
+## 1. Inspection & Status Commands
+
+Use these to check current physical volumes, volume groups, logical volumes, and metadata backups:
+
+* `pvs` / `pvscan` / `pvdisplay` — List Physical Volumes, scan block devices for PVs, or show detailed PV attributes and extent counts.
+* `vgs` / `vgscan` / `vgdisplay` — List Volume Groups, scan for VGs, or show VG size, free extents, and PE size.
+* `lvs` / `lvscan` / `lvdisplay` — List Logical Volumes, scan for LVs, or show LV paths, sizes, and snapshot/thin status.
+* `lvm version` — Check the installed LVM2 and device-mapper versions.
+* `vgcfgbackup <vg_name>` — Back up VG metadata to `/etc/lvm/backup/<vg_name>`.
+* `vgcfgrestore <vg_name>` — Restore VG metadata from `/etc/lvm/backup/` (or a specific archive file in `/etc/lvm/archive/`).
+
+---
+
+## 2. Physical Volume (PV) Commands
+
+* `pvcreate /dev/sdb1` — Initialize a disk or partition as a Physical Volume.
+* `pvcreate --metadatasize 128M /dev/sdb1` — Set custom metadata size when creating a PV.
+* `pvresize /dev/sdb1` — Update LVM's view of a PV after the underlying disk/partition/LUN is expanded.
+* `pvchange -x n /dev/sdb1` — Disable or enable (`-x y`) extent allocation on a specific PV.
+* `pvmove /dev/sdb1 /dev/sdc1` — Migrate allocated extents from one PV to another (or to specific free extents) while online.
+* `pvremove /dev/sdb1` — Wipe LVM labels from an unused PV so it can be reused or returned to raw/other use.
+
+---
+
+## 3. Volume Group (VG) Commands
+
+* `vgcreate vg_data /dev/sdb1 /dev/sdc1` — Create a Volume Group from one or more PVs.
+* `vgcreate -s 8M vg_data /dev/sdb1` — Create a VG with a custom Physical Extent (PE) size (default is 4 MiB).
+* `vgextend vg_data /dev/sdd1` — Add another PV to an existing Volume Group.
+* `vgreduce vg_data /dev/sdc1` — Remove a free/unallocated PV from a Volume Group.
+* `vgreduce --removemissing vg_data` — Remove missing PVs from a VG if a failed disk is permanently gone (use carefully; can cause data loss).
+* `vgrename vg_data vg_archive` — Rename a Volume Group.
+* `vgchange -a y vg_data` / `vgchange -a n vg_data` — Activate (`y`) or deactivate (`n`) all LVs in a Volume Group.
+* `vgexport vg_data` / `vgimport vg_data` — Export a VG before moving disks to another host, then import it on the target host.
+* `vgremove vg_data` — Delete a Volume Group (all LVs inside it must be removed first).
+
+---
+
+## 4. Logical Volume (LV) Commands
+
+### Creating & Removing LVs
+
+* `lvcreate -L 20G -n lv_app vg_data` — Create a 20 GiB thick Logical Volume named `lv_app`.
+* `lvcreate -l 100%FREE -n lv_all vg_data` — Use all remaining free extents in `vg_data` (`%VG` uses total VG extents; `%PVS` uses specified PVs).
+* `lvcreate -L 10G -n lv_striped -i 2 -I 64 vg_data` — Create a striped LV across 2 stripes (`-i 2`) with a 64 KiB stripe size (`-I 64`).
+* `lvcreate --type mirror -m 1 -L 10G -n lv_mir vg_data` — Create a mirrored LV with 1 mirror leg (`-m 1`).
+* `lvrename vg_data lv_app lv_web` — Rename a Logical Volume (also updates `/dev/vg_data/...` and `/dev/mapper/...`).
+* `lvchange -a y /dev/vg_data/lv_app` / `lvchange -a n /dev/vg_data/lv_app` — Activate or deactivate a single LV.
+* `lvremove /dev/vg_data/lv_app` — Delete a Logical Volume (unmount and remove from `/etc/fstab` first).
+
+### Resizing LVs
+
+* `lvextend -L +10G /dev/vg_data/lv_app` — Increase LV size by 10 GiB (`-L 30G` sets total size to 30 GiB).
+* `lvextend -r -L +10G /dev/vg_data/lv_app` — Extend the LV and automatically resize the filesystem (`-r` / `--resizefs`).
+* `lvreduce -r -L -5G /dev/vg_data/lv_app` — Shrink the filesystem and LV together by 5 GiB (always back up data first; do not shrink `xfs`).
+* `lvresize -r -l +50%FREE /dev/vg_data/lv_app` — Resize an LV (and its filesystem via `-r`) using extent percentages or sizes.
+
+---
+
+## 5. Snapshots & Thin Provisioning Commands
+
+* `lvcreate -s -L 5G -n lv_snap /dev/vg_data/lv_app` — Create a 5 GiB Copy-on-Write snapshot of `lv_app`.
+* `lvconvert --merge /dev/vg_data/lv_snap` — Merge a snapshot back into its origin LV (completes on next activation or reboot if the volume is in use).
+* `lvcreate -L 50G --thinpool tp_data vg_data` — Create a 50 GiB thin pool.
+* `lvcreate -V 100G --thin -n lv_thin1 --poolname tp_data vg_data` — Create a 100 GiB thinly provisioned virtual LV inside `tp_data`.
+* `lvcreate -s -n lv_thin_snap /dev/vg_data/lv_thin1` — Create a thin snapshot (does not require a separate fixed `-L` size upfront).
+* `lvextend -L +20G /dev/vg_data/tp_data` — Grow a thin pool when space runs low.
+
+---
+
+## 6. Filesystem Commands Paired with LVs
+
+LVM manages block volumes; the filesystem on top is resized separately unless you pass `-r` to `lvextend`/`lvreduce`:
+
+* `mkfs.ext4 /dev/vg_data/lv_app` or `mkfs.xfs /dev/vg_data/lv_app` — Format a new LV with a filesystem.
+* `resize2fs /dev/vg_data/lv_app` — Grow or shrink an `ext2`/`ext3`/`ext4` filesystem (shrinking requires unmounting and running `e2fsck -f` first).
+* `xfs_growfs /mnt/data` — Grow a **mounted** `xfs` filesystem after extending the LV (`xfs` does not support shrinking).
+
+---
+
+## Quick Verification Pattern
+
+After any create, extend, reduce, or snapshot command, run:
+
+```bash
+lvs -o +devices && df -hT
+
+```
+
+* `lvs -o +devices` confirms the LV's size, attributes, and underlying PV mapping.
+* `df -hT` confirms the mounted filesystem reflects the expected capacity.
