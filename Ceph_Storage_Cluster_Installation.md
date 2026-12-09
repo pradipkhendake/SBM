@@ -1,372 +1,261 @@
-# CEPH Storage Cluster Installation
+# Ceph Storage Cluster Installation & Configuration Lab
 
-This lab environment uses 3 VMs, 4 GB RAM each, and 50 GB disk per VM, to build a small educational Ceph lab that demonstrates:
-
-- **Ceph MON (Monitor):** Maintains cluster state maps (monitor map, OSD map, MDS map, and CRUSH map) and ensures quorum across monitors.
-- **Ceph MGR (Manager):** Tracks runtime metrics, orchestrates cluster services via `cephadm`, and exposes dashboards/monitoring modules.
-- **Ceph OSD (Object Storage Daemons):** Stores actual object data on local disks, handles data replication/recovery, and reports disk status to MONs and MGRs.
-- **Ceph Object Storage (RGW/S3):** Provides an S3-compatible and Swift-compatible object storage interface using RADOS Gateway.
-- **Ceph Block Storage (RBD):** Provides thin-provisioned, snapshottable block devices mapped to VMs or Linux hosts.
-- **Ceph File Storage (CephFS):** Provides a POSIX-compliant shared filesystem layered on top of Ceph storage pools.
-
-This lab will not be production-grade, but it is sufficient to demonstrate Ceph architecture and functionality.
+This guide provides a step-by-step walkthrough to deploy an educational Ceph storage cluster using `cephadm` on Ubuntu Server 24.04 LTS. While not production-grade, this setup demonstrates core Ceph architecture and its three primary storage interfaces: **Object Storage (RGW/S3)**, **Block Storage (RBD)**, and **File Storage (CephFS)**.
 
 ---
 
-## Lab Architecture
+## Architecture & Prerequisites
 
-The cluster consists of three storage/control nodes (`ceph1`, `ceph2`, `ceph3`) and one client machine (`client1`) used for testing block, file, or object access.
-
-| Server | IP Address | Role |
+### Lab Topology
+| Hostname | IP Address | Roles |
 | :--- | :--- | :--- |
-| `ceph1` | `192.168.110.100` | MON, MGR, OSD |
-| `ceph2` | `192.168.110.101` | OSD |
-| `ceph3` | `192.168.110.102` | OSD, RGW |
+| `ceph1` | `192.168.100.101` | MON, MGR, OSD, MDS |
+| `ceph2` | `192.168.100.102` | OSD, MDS |
+| `ceph3` | `192.168.100.103` | OSD, RGW |
+| `client1` | `192.168.100.200` | Client Node (S3, RBD, CephFS) |
 
-### Client VM
-
-| Server | IP |
-| :--- | :--- |
-| `client1` | `192.168.110.129` |
-
----
-
-## Hardware Requirements
-
-Each Ceph node requires a dedicated OS disk plus a secondary raw disk so Ceph can provision an OSD cleanly without interfering with the root filesystem.
-
-### VM Settings
-
-- **CPU:** 2 vCPU
-- **RAM:** 4 GB
-- **Disk 1:** 20 GB OS
-- **Disk 2:** 30 GB OSD
-- **Network:** NAT or Bridged
-
-### Operating System
-
-Recommended:
-- Ubuntu Server 24.04 LTS
-
-Ceph packages are easier to deploy on Ubuntu.
+### Hardware & OS Specifications
+* **Operating System:** Ubuntu Server 24.04 LTS (all nodes)
+* **Ceph Nodes (`ceph1`–`ceph3`):**
+  * **CPU:** 2 vCPU
+  * **RAM:** 4 GB
+  * **Disk 1 (OS):** 20 GB
+  * **Disk 2 (OSD):** 30 GB (unformatted raw block device `/dev/sdb`)
+  * **Network:** NAT or Bridged
 
 ---
 
-## Step 1: Install Ubuntu on All Nodes
+## Phase 1: Base System Preparation
 
-Install Ubuntu Server on each VM so all nodes have a clean base OS, network connectivity, and administrative access before configuring hostnames and SSH:
-
-- `ceph1`
-- `ceph2`
-- `ceph3`
-- `client1`
-
----
-
-## Step 2: Configure Hostnames
-
-Unique hostnames allow `cephadm` and SSH commands to identify each node clearly across the cluster.
+### Step 1: Install OS & Configure Hostnames
+Install Ubuntu Server 24.04 LTS on all four VMs, then set the respective hostnames:
 
 ```bash
 # On ceph1
-hostnamectl set-hostname ceph1
+sudo hostnamectl set-hostname ceph1
 
 # On ceph2
-hostnamectl set-hostname ceph2
+sudo hostnamectl set-hostname ceph2
 
 # On ceph3
-hostnamectl set-hostname ceph3
+sudo hostnamectl set-hostname ceph3
 
 # On client1
-hostnamectl set-hostname client1
+sudo hostnamectl set-hostname client1
+```
+
+### Step 2: Configure `/etc/hosts` & SSH
+Append the cluster host entries to `/etc/hosts` on **all four systems**:
+
+```bash
+cat <<EOF ## ### && (`cephadm`) (expect **`ceph1`**, +x -- --- --mon-ip --remote-name --silent -a -c -s -y /etc/hosts /usr/local/bin/ 192.168.100.101 192.168.100.102 192.168.100.103 192.168.100.200 2 2: 3: 4: 5: Add Bootstrap Ceph Cluster Docker EOF FSID Hosts IP Install OSDs On Phase Provisioning SSH Step Verify `HEALTH_WARN` ``` ```bash `ceph1` `ceph1`'s `ceph2` `ceph3`: `cephadm` `curl` `openssh-server` access across added): additional address: all and apt are as binary: bootstrap ceph ceph1 ceph2 ceph3 cephadm chmod client1 cluster configured connectivity container copy curl detail docker.io download ensure extract from fsid get-pub-key grep health [https://download.ceph.com/rpm-reef/el9/noarch/cephadm](https://download.ceph.com/rpm-reef/el9/noarch/cephadm) initial initialize install installed is it key ls mv nodes nodes: openssh-server passwordless ping public root runtime shell status sudo tee the to until update using with |> ceph.pub
+ssh-copy-id -f -i ceph.pub root@ceph2
+ssh-copy-id -f -i ceph.pub root@ceph3
+```
+
+Register `ceph2` and `ceph3` with the Ceph orchestrator:
+
+```bash
+sudo cephadm shell -- ceph orch host add ceph2 192.168.100.102
+sudo cephadm shell -- ceph orch host add ceph3 192.168.100.103
+
+# Verify host list
+sudo cephadm shell -- ceph orch host ls
+```
+
+### Step 6: Add OSD Storage Devices
+Verify the secondary 30 GB disk (`/dev/sdb`) is visible on `ceph1`, `ceph2`, and `ceph3` using `lsblk`, then deploy the OSDs from **`ceph1`**:
+
+```bash
+sudo cephadm shell -- ceph orch daemon add osd ceph1:/dev/sdb
+sudo cephadm shell -- ceph orch daemon add osd ceph2:/dev/sdb
+sudo cephadm shell -- ceph orch daemon add osd ceph3:/dev/sdb
+
+# Verify all 3 OSDs are up and in
+sudo cephadm shell -- ceph osd tree
+```
+
+### Step 7: Adjust Replication & Verify Health
+Create a test pool and adjust its replica size for this small lab environment, then confirm the cluster reaches `HEALTH_OK`:
+
+```bash
+sudo cephadm shell -- ceph osd pool create labpool
+sudo cephadm shell -- ceph osd pool set labpool size 2
+
+# Check cluster summary
+sudo cephadm shell -- ceph -s
 ```
 
 ---
 
-## Step 3: Configure `/etc/hosts`
+## Phase 3: Object Storage (RGW / S3)
 
-Populating `/etc/hosts` on every machine provides reliable local hostname resolution when an internal DNS server is not configured.
-
-Add on **ALL** systems:
-
-```text
-192.168.110.100 ceph1
-192.168.110.101 ceph2
-192.168.110.102 ceph3
-192.168.110.129 client1
-```
-
-Test connectivity between nodes to confirm routing and name resolution work properly:
+### Step 8: Deploy RADOS Gateway (RGW)
+On **`ceph1`**, deploy the RGW daemon onto `ceph3`:
 
 ```bash
-ping ceph1
-ping ceph2
-ping ceph3
+sudo cephadm shell -- ceph orch apply rgw default --placement="1 ceph3"
+
+# Verify RGW service is running on ceph3
+sudo cephadm shell -- ceph orch ps
 ```
 
-Install `openssh-server` on all the systems and configure passwordless SSH for all machines so `cephadm` can manage remote nodes without interactive prompts.
-
----
-
-## Step 4: Install `cephadm`
-
-`cephadm` is the deployment and management CLI tool used to bootstrap and orchestrate containerized Ceph daemons.
-
-On **`ceph1`**:
+### Step 9: Create an S3 User
+On **`ceph1`**, generate S3 credentials for a test user and save the `access_key` and `secret_key` from the JSON output:
 
 ```bash
-apt update
-apt install curl -y
+sudo cephadm shell -- radosgw-admin user create \
+  --uid=testuser \
+  --display-name="Test User"
 ```
 
-Download `cephadm`, make it executable, and move it into `/usr/local/bin/`:
-
-```bash
-curl --silent --remote-name \
-[https://download.ceph.com/rpm-reef/el9/noarch/cephadm](https://download.ceph.com/rpm-reef/el9/noarch/cephadm)
-chmod +x cephadm
-mv cephadm /usr/local/bin/
-```
-
----
-
-## Step 5: Bootstrap Ceph Cluster
-
-Bootstrapping initializes the first Monitor (`MON`) and Manager (`MGR`) on `ceph1` and creates the cluster FSID (unique cluster ID).
-
-On **`ceph1`**:
-
-```bash
-sudo apt install docker.io
-cephadm bootstrap --mon-ip 192.168.110.100
-```
-
-Verify the cluster FSID and inspect initial cluster and health status:
-
-```bash
-sudo cephadm ls | grep fsid
-sudo cephadm shell --fsid <cluster fsid> ceph -s
-sudo cephadm shell --fsid <cluster fsid> ceph health detail
-```
-
-**Expected:**
-- `HEALTH_WARN` (expected before OSDs are added and pools are configured).
-
-To go into an interactive Ceph shell:
-
-```bash
-sudo cephadm shell --fsid <cluster fsid>
-```
-
----
-
-## Step 6: Add Hosts
-
-To expand the cluster beyond `ceph1`, export Ceph's SSH public key, copy it to the additional nodes, and register those hosts with the Ceph orchestrator.
-
-Generate SSH key:
-
-```bash
-ceph cephadm get-pub-key > ceph.pub
-exit
-```
-
-Copy to nodes:
-
-```bash
-ssh-copy-id -f -i /etc/ceph/ceph.pub root@ceph2
-ssh-copy-id -f -i /etc/ceph/ceph.pub root@ceph3
-```
-
-Add hosts:
-
-```bash
-cephadm shell -- ceph orch host add ceph2 192.168.110.101
-cephadm shell -- ceph orch host add ceph3 192.168.110.102
-```
-
-Verify:
-
-```bash
-cephadm shell -- ceph orch host ls
-```
-
-OR:
-
-```bash
-ceph orch host ls
-```
-
----
-
-## Step 7: Add OSD Storage
-
-OSD daemons require raw, unformatted block devices (such as `/dev/sdb`) so Ceph can manage disk layout and storage allocation directly.
-
-Verify disks on all three nodes:
-
-```bash
-lsblk
-```
-
-You will see `sdb` 30 GB. Assume `/dev/sdb` on all nodes.
-
-Deploy OSDs from **`ceph1`** across all three nodes:
-
-```bash
-cephadm shell -- ceph orch daemon add osd ceph1:/dev/sdb
-cephadm shell -- ceph orch daemon add osd ceph2:/dev/sdb
-cephadm shell -- ceph orch daemon add osd ceph3:/dev/sdb
-```
-
-Check the OSD hierarchy:
-
-```bash
-cephadm shell -- ceph osd tree
-```
-
-**Expected:**
-- 3 OSDs
-
----
-
-## Step 8: Reduce Replication for Small Lab
-
-Default Ceph requires 3 replicas (`size = 3`), which can cause placement group issues or tight space usage in small test clusters.
-
-Create test pool:
-
-```bash
-cephadm shell -- ceph osd pool create labpool
-```
-
-Set replication:
-
-```bash
-cephadm shell -- ceph osd pool set labpool size 2
-```
-
----
-
-## Step 9: Verify Cluster
-
-Run a final status check to confirm daemons are running and the cluster has reached a healthy state:
-
-```bash
-cephadm shell -- ceph -s
-```
-
-**Expected:**
-- MON: 1
-- MGR: 1
-- OSD: 3
-- `HEALTH_OK`
-
----
-
-# OBJECT STORAGE (S3)
-
-## Step 10: Deploy RGW
-
-RADOS Gateway (RGW) provides an S3-compatible RESTful HTTP endpoint for object storage operations.
-
-Create RGW service on `ceph3`:
-
-```bash
-cephadm shell -- ceph orch apply rgw default \
---placement="1 ceph3"
-```
-
-Check running services:
-
-```bash
-cephadm shell -- ceph orch ps
-```
-
-**Expected:**
-- RGW should run on `ceph3`.
-
----
-
-## Step 11: Create S3 User
-
-Create an S3 user account via `radosgw-admin` to generate the `access_key` and `secret_key` credentials needed by clients.
-
-```bash
-cephadm shell -- radosgw-admin user create \
---uid=testuser \
---display-name="Test User"
-```
-
-**Output (save `access_key` and `secret_key`):**
-
-```json
-"user": "testuser",
-"access_key": "eg",
-"secret_key": "eg"
-```
-
-Save the credentials on **`client1`** for reference:
-
-```bash
-nano user-details
-cat user-details
-```
-
-```text
-"user": "testuser",
-"access_key": "eg",
-"secret_key": "eg"
-```
-
----
-
-## Step 12: Install S3 Client (`awscli`)
-
-Install and configure the AWS CLI on `client1` to interact with the Ceph RGW S3 API.
-
-On **`client1`**:
+### Step 10: Configure S3 Client & Test Bucket Operations
+On **`client1`**, install the AWS CLI and configure it using the generated keys:
 
 ```bash
 sudo apt update
-sudo apt install awscli -y
+sudo apt install -y awscli
+
+aws configure
+# Enter your Access Key, Secret Key, Default region (leave blank), and output format (json)
 ```
 
-Configure AWS CLI credentials:
+Create a bucket, upload a test object, and list bucket contents targeting `ceph3` (`192.168.100.103`):
 
 ```bash
-aws configure
-```
+AWS_S3_ADDRESSING_STYLE="path" aws --endpoint-url [http://192.168.100.103](http://192.168.100.103) s3api create-bucket --bucket cephbucket
 
-Enter the following details when prompted:
-- **AWS Access Key ID:** `<your access_key>`
-- **AWS Secret Access Key:** `<your secret_key>`
-- **Default region name [None]:** *(press Enter)*
-- **Default output format [None]:** `json`
+echo "hello" > file.txt
+aws --endpoint-url [http://192.168.100.103](http://192.168.100.103) s3 cp file.txt s3://cephbucket
+aws --endpoint-url [http://192.168.100.103](http://192.168.100.103) s3 ls s3://cephbucket
+```
 
 ---
 
-## Step 13: Create Bucket and Test Object Operations
+## Phase 4: Block Storage (RBD)
 
-Use path-style addressing (`AWS_S3_ADDRESSING_STYLE="path"`) to create an S3 bucket, upload a test file, and list bucket contents from **`client1`**.
-
-Create bucket:
-
-```bash
-AWS_S3_ADDRESSING_STYLE="path" aws --endpoint-url [http://192.168.110.102](http://192.168.110.102) s3api create-bucket --bucket cephbucket
-```
-
-Upload file:
+### Step 11: Create RBD Pool & Block Image
+On **`ceph1`**, initialize a pool for RADOS Block Devices and create a 1 GB block image (`vm_disk`):
 
 ```bash
-echo hello > file.txt
-aws --endpoint-url [http://192.168.110.102](http://192.168.110.102) \
-s3 cp file.txt s3://cephbucket
+sudo cephadm shell -- ceph osd pool create rbdpool
+sudo cephadm shell -- rbd pool init rbdpool
+
+sudo cephadm shell -- rbd create vm_disk --size 1024 --pool rbdpool
+
+# Verify image creation
+sudo cephadm shell -- rbd ls rbdpool
 ```
 
-List bucket contents:
+### Step 12: Map, Format & Mount RBD on Client
+From **`ceph1`**, copy the Ceph configuration and admin keyring to **`client1`**:
 
 ```bash
-aws --endpoint-url [http://192.168.110.102](http://192.168.110.102) \
-s3 ls s3://cephbucket
+sudo scp /etc/ceph/ceph.conf /etc/ceph/ceph.client.admin.keyring root@client1:/etc/ceph/
 ```
+
+On **`client1`**, install `ceph-common`, map the block device, format it with `ext4`, and mount it:
+
+```bash
+sudo apt update
+sudo apt install -y ceph-common
+
+sudo rbd map rbdpool/vm_disk
+lsblk  # Should display /dev/rbd0
+
+sudo mkfs.ext4 /dev/rbd0
+sudo mkdir -p /ceph-data
+sudo mount -t auto /dev/rbd0 /ceph-data
+
+# Test write access
+sudo touch /ceph-data/testfile
+```
+
+---
+
+## Phase 5: File Storage (CephFS)
+
+### Step 13: Create CephFS Pools, Filesystem & MDS
+On **`ceph1`**, create the data and metadata pools, initialize `cephfs`, and deploy Metadata Servers (MDS) across `ceph1` and `ceph2`:
+
+```bash
+sudo cephadm shell -- ceph osd pool create cephfs_data
+sudo cephadm shell -- ceph osd pool create cephfs_metadata
+sudo cephadm shell -- ceph fs new cephfs cephfs_metadata cephfs_data
+
+sudo cephadm shell -- ceph orch apply mds cephfs --placement="2 ceph1 ceph2"
+
+# Verify filesystem status
+sudo cephadm shell -- ceph fs status
+```
+
+### Step 14: Create CephFS Client User
+On **`ceph1`**, create a dedicated client user (`client.cephfs`) and note the generated secret key:
+
+```bash
+sudo cephadm shell -- ceph auth get-or-create client.cephfs \
+  mon 'allow r' \
+  mds 'allow rw' \
+  osd 'allow rw pool=cephfs_data'
+```
+
+### Step 15: Mount CephFS on Client
+On **`client1`**, create a mount directory and mount the CephFS share using the monitor IP and secret key generated in Step 14:
+
+```bash
+sudo mkdir -p /cephfs-data
+
+sudo mount -t ceph 192.168.100.101:6789:/ /cephfs-data \
+  -o name=cephfs,secret=<YOUR_CEPHFS_SECRET_KEY>
+
+# Verify mount and test file creation
+df -h
+sudo touch /cephfs-data/labtest.txt
+```
+
+---
+
+## Phase 6: Ceph Dashboard Access
+
+### Step 16: Retrieve Initial Credentials & Login
+On **`ceph1`**, retrieve the auto-generated dashboard password from the bootstrap log:
+
+```bash
+sudo grep -i "password" /var/log/ceph/cephadm.log
+```
+
+1. Open a browser and navigate to `https://192.168.100.101:8443/` (accept the self-signed certificate warning).
+2. Log in with username `admin` and the password retrieved from the log.
+3. Update the password when prompted (e.g., `hpcsa123`) and log in again.
+
+---
+
+## Demonstration Scenarios & Quick Reference
+
+### Demonstration Scenarios
+* **Object Storage (S3):**
+  ```bash
+  aws --endpoint-url [http://192.168.100.103](http://192.168.100.103) s3 cp backup.tar s3://cephbucket
+  aws --endpoint-url [http://192.168.100.103](http://192.168.100.103) s3 ls s3://cephbucket
+  ```
+* **Block Storage (RBD):**
+  ```bash
+  sudo dd if=/dev/zero of=/ceph-data/test.img bs=1M count=100
+  ```
+* **File Storage (CephFS):**
+  ```bash
+  echo "CEPH LAB" | sudo tee /cephfs-data/shared.txt
+  # Mount /cephfs-data on a second client to verify concurrent file read/write access
+  ```
+
+### Useful Monitoring Commands
+Run these inside `sudo cephadm shell` on `ceph1`:
+```bash
+ceph -s               # Overall cluster status
+ceph health detail    # Detailed health diagnostics
+ceph osd tree         # OSD hierarchy and status
+ceph osd pool ls      # List all storage pools
+ceph fs status        # CephFS and MDS status
+ceph orch ps          # List all orchestrator-managed daemons
+```
+`````[cite: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
