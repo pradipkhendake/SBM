@@ -19,15 +19,15 @@ The cluster consists of three storage/control nodes (`ceph1`, `ceph2`, `ceph3`) 
 
 | Server | IP Address | Role |
 | :--- | :--- | :--- |
-| `ceph1` | `192.168.100.101` | MON, MGR, OSD |
-| `ceph2` | `192.168.100.102` | OSD |
-| `ceph3` | `192.168.100.103` | OSD, RGW |
+| `ceph1` | `192.168.110.100` | MON, MGR, OSD |
+| `ceph2` | `192.168.110.101` | OSD |
+| `ceph3` | `192.168.110.102` | OSD, RGW |
 
 ### Client VM
 
 | Server | IP |
 | :--- | :--- |
-| `client1` | `192.168.100.200` |
+| `client1` | `192.168.110.129` |
 
 ---
 
@@ -90,10 +90,10 @@ Populating `/etc/hosts` on every machine provides reliable local hostname resolu
 Add on **ALL** systems:
 
 ```text
-192.168.100.101 ceph1
-192.168.100.102 ceph2
-192.168.100.103 ceph3
-192.168.100.200 client1
+192.168.110.100 ceph1
+192.168.110.101 ceph2
+192.168.110.102 ceph3
+192.168.110.129 client1
 ```
 
 Test connectivity between nodes to confirm routing and name resolution work properly:
